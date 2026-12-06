@@ -8,7 +8,8 @@ const today=()=>new Date().toISOString().slice(0,10);
 const daysSince=d=>Math.floor((new Date(today()+'T00:00')-new Date(d+'T00:00'))/864e5);
 const fmt=d=>d?d.split('-').reverse().join('/'):'—';
 const visitsOf=n=>visits.filter(v=>v.t===n).sort((a,b)=>b.d.localeCompare(a.d));
-const lastDays=n=>{const v=visitsOf(n)[0];return v?daysSince(v.d):null};
+const lastVisit=n=>visitsOf(n).find(v=>v.salio!==false);
+const lastDays=n=>{const v=lastVisit(n);return v?daysSince(v.d):null};
 const color=d=>d===null?'#888':`hsl(${120*(1-Math.min(d,MAXD)/MAXD)},75%,45%)`;
 
 /* Sesión y datos en tiempo real */
@@ -50,18 +51,25 @@ function loadKML(txt){
 function paint(){
   terr.forEach(t=>layers[t.name].setStyle({fillColor:color(lastDays(t.name))}));
   const rows=terr.map(t=>({n:t.name,d:lastDays(t.name)})).sort((a,b)=>(b.d??1e9)-(a.d??1e9));
-  $('list').innerHTML=rows.map(r=>`<div class="item" data-n="${esc(r.n)}"><span class="dot" style="background:${color(r.d)}"></span><div>${esc(r.n)}<small>${r.d===null?'Sin registro':'Hace '+r.d+' días · '+fmt(visitsOf(r.n)[0].d)}</small></div></div>`).join('')||'<p style="padding:12px">Cargá el archivo KML de los territorios.</p>';
+  $('list').innerHTML=rows.map(r=>`<div class="item" data-n="${esc(r.n)}"><span class="dot" style="background:${color(r.d)}"></span><div>${esc(r.n)}<small>${r.d===null?'Sin registro':'Hace '+r.d+' días · '+fmt(lastVisit(r.n).d)}</small></div></div>`).join('')||'<p style="padding:12px">Cargá el archivo KML de los territorios.</p>';
   document.querySelectorAll('.item').forEach(el=>el.onclick=()=>{
     const l=layers[el.dataset.n];map.fitBounds(l.getBounds());openPop(el.dataset.n,l.getBounds().getCenter())});
   drawNV();
 }
 function openPop(n,ll){
-  const hist=visitsOf(n).map(v=>`<li>${fmt(v.d)} ${esc(v.who)} <button data-id="${v.id}">✕</button></li>`).join('');
+  const hist=visitsOf(n).map(v=>`<li>${fmt(v.d)} ${esc(v.who)} ${v.salio===false?'(no salió)':v.completo===false?'(incompleto)':''} <button data-id="${v.id}">✕</button></li>`).join('');
   const el=document.createElement('div');el.className='pop';
   el.innerHTML=`<b>${esc(n)}</b><br>${hist?'<ul>'+hist+'</ul>':'<i>Sin registros</i>'}
-   <input type="date" id="pd" value="${today()}"><input id="pwho" placeholder="Conductor / nota (opcional)">
-   <button id="pg">✔ Registrar como trabajado</button>`;
-  el.querySelector('#pg').onclick=()=>{fs.collection('visitas').add({t:n,d:el.querySelector('#pd').value||today(),who:el.querySelector('#pwho').value});map.closePopup()};
+   <input type="date" id="pd" value="${today()}"><input id="pwho" placeholder="Conductor">
+   <label><input type="checkbox" id="ps" checked> Se salió</label>
+   <label><input type="checkbox" id="pc" checked> Se completó</label>
+   <input id="pf" placeholder="Indicar qué falta" hidden>
+   <textarea id="po" placeholder="Observaciones" rows="2"></textarea>
+   <button id="pg">✔ Registrar</button>`;
+  const q=i=>el.querySelector(i);
+  q('#pc').onchange=()=>{q('#pf').hidden=q('#pc').checked};
+  q('#pg').onclick=()=>{const salio=q('#ps').checked,completo=salio&&q('#pc').checked;
+    fs.collection('visitas').add({t:n,d:q('#pd').value||today(),who:q('#pwho').value,salio,completo,falta:completo?'':q('#pf').value,obs:q('#po').value});map.closePopup()};
   el.querySelectorAll('li button').forEach(b=>b.onclick=()=>{if(confirm('¿Borrar este registro?')){fs.collection('visitas').doc(b.dataset.id).delete();map.closePopup()}});
   L.popup().setLatLng(ll).setContent(el).openOn(map);
 }
@@ -85,11 +93,16 @@ $('btnNV').onclick=()=>{nvMode=!nvMode;$('btnNV').classList.toggle('on',nvMode);
 map.on('click',e=>{if(nvMode)addNV(e.latlng)});
 /* Informe */
 $('btnRep').onclick=()=>{
-  const rows=terr.slice().sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true})).map(t=>{const v=visitsOf(t.name),rec=v.filter(x=>daysSince(x.d)<=MAXD);
-    return `<tr><td>${esc(t.name)}</td><td>${fmt(v[0]?.d)}</td><td>${v[0]?daysSince(v[0].d):'—'}</td><td>${rec.length}</td><td>${rec.map(x=>fmt(x.d)).join(', ')}</td></tr>`}).join('');
+  const cmp=(a,b)=>a.localeCompare(b,'es',{numeric:true});
+  const num=n=>(n.match(/\d+/)||[n])[0];
+  const yn=x=>x===true?'Sí':x===false?'No':'—';
+  const log=visits.filter(v=>daysSince(v.d)<=MAXD).sort((a,b)=>cmp(a.t,b.t)||a.d.localeCompare(b.d));
+  const rows=log.map(v=>`<tr><td>${fmt(v.d)}</td><td>${esc(v.who)}</td><td>${yn(v.salio)}</td><td>${yn(v.completo)}</td><td>${esc(num(v.t))}</td><td>${esc(v.falta)}</td><td>${esc(v.obs)}</td></tr>`).join('')||'<tr><td colspan=7>Sin registros</td></tr>';
+  const sin=terr.filter(t=>!log.some(v=>v.t===t.name&&v.salio!==false)).map(t=>num(t.name)).sort(cmp).join(', ')||'ninguno';
   const nvr=nv.map(n=>`<tr><td>${esc(n.addr)}</td><td>${esc(n.note)}</td><td>${fmt(n.d)}</td></tr>`).join('')||'<tr><td colspan=3>Ninguna</td></tr>';
   $('report').innerHTML=`<h2>Informe de territorios — últimos 6 meses</h2><p>Congregación Valle Hermoso · Emitido: ${fmt(today())}</p>
-   <table><tr><th>Territorio</th><th>Última vez</th><th>Días</th><th>Veces (6 meses)</th><th>Fechas</th></tr>${rows}</table>
+   <table><tr><th>Fecha</th><th>Conductor</th><th>¿Se salió?</th><th>¿Se completó?</th><th>N.º de territorio</th><th>Indicar qué falta</th><th>Observaciones</th></tr>${rows}</table>
+   <p><b>Territorios sin trabajar en los últimos 6 meses:</b> ${esc(sin)}</p>
    <h3>Casas NO VISITAR (${nv.length})</h3><table><tr><th>Dirección</th><th>Nota</th><th>Desde</th></tr>${nvr}</table>`;
   window.print();
 };
